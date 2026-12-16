@@ -1,5 +1,11 @@
 import mailchimp from '@mailchimp/mailchimp_marketing';
 
+/**
+ * Explicit safeguard flag controlling automatic Mailchimp campaign distribution
+ * for Press Releases. Set to `true` to re-enable Press Release email campaigns.
+ */
+export const PRESS_RELEASE_EMAIL_ENABLED = false;
+
 // Configuration interface for Mailchimp
 interface MailchimpConfig {
   apiKey: string;
@@ -33,6 +39,13 @@ class MailchimpService {
     contentType: 'sec-filing' | 'press-release' | 'stock-price',
     content: any
   ) {
+    if (contentType === 'press-release' && !PRESS_RELEASE_EMAIL_ENABLED) {
+      console.info(
+        'ℹ️ Automatic Press Release email distribution is temporarily disabled (PRESS_RELEASE_EMAIL_ENABLED = false). Skipping Mailchimp campaign.'
+      );
+      return;
+    }
+
     if (contentType === 'stock-price') {
       console.log('📧 Stock-price Mailchimp workflow triggered');
       console.log(`📧 Stock entry ID: ${content?.id ?? 'N/A'}`);

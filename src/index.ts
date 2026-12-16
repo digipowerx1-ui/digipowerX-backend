@@ -1,6 +1,23 @@
 import type { Core } from '@strapi/strapi';
-import { mailchimpService } from './services/mailchimp';
+import { mailchimpService, PRESS_RELEASE_EMAIL_ENABLED } from './services/mailchimp';
 import { careerNotificationService } from './services/careerNotification';
+
+function logPressReleaseEmailDisabled(
+  title: string | null | undefined,
+  action: 'Created' | 'Published' | 'Updated'
+) {
+  const pressReleaseTitle = title?.trim() || 'Untitled Press Release';
+  console.info(
+    [
+      '[ DigiPowerX | PRESS RELEASE EMAIL DISABLED ]',
+      '',
+      `Press Release: ${pressReleaseTitle}`,
+      `Action: ${action}`,
+      'Mailchimp Campaign: NOT SENT',
+      'Status: Automatic Press Release email distribution is temporarily disabled.',
+    ].join('\n')
+  );
+}
 
 export default {
   /**
@@ -58,8 +75,22 @@ export default {
         const { result } = event;
         console.log('📰 New Press Release created:', result.documentId);
 
-        // Only send email if the document is published
+        // Only handle email distribution if the document is published
         if (result.publishedAt) {
+          if (!PRESS_RELEASE_EMAIL_ENABLED) {
+            const isUpdatePublish =
+              Boolean(result.firstPublishedAt) &&
+              Math.abs(
+                new Date(result.publishedAt).getTime() -
+                  new Date(result.firstPublishedAt).getTime()
+              ) > 2000;
+            logPressReleaseEmailDisabled(
+              result.title,
+              isUpdatePublish ? 'Updated' : 'Published'
+            );
+            return;
+          }
+
           try {
             const completeEntry: any = await strapi.entityService.findOne(
               'api::press-release.press-release',
@@ -76,17 +107,24 @@ export default {
         const { result } = event;
         console.log('📰 Press Release updated:', result.documentId);
 
-        // Send email when document is published (transitioned from draft to published)
-        if (result.publishedAt && event.params?.data?.publishedAt) {
-          try {
-            const completeEntry: any = await strapi.entityService.findOne(
-              'api::press-release.press-release',
-              result.id,
-              { populate: ['pdf_file'] }
-            );
-            await mailchimpService.sendCampaign('press-release', completeEntry);
-          } catch (error) {
-            console.error('Failed to send Mailchimp campaign for press release:', error);
+        // Only handle email distribution when a published press release is updated or published
+        if (result.publishedAt) {
+          if (!PRESS_RELEASE_EMAIL_ENABLED) {
+            logPressReleaseEmailDisabled(result.title, 'Updated');
+            return;
+          }
+
+          if (event.params?.data?.publishedAt) {
+            try {
+              const completeEntry: any = await strapi.entityService.findOne(
+                'api::press-release.press-release',
+                result.id,
+                { populate: ['pdf_file'] }
+              );
+              await mailchimpService.sendCampaign('press-release', completeEntry);
+            } catch (error) {
+              console.error('Failed to send Mailchimp campaign for press release:', error);
+            }
           }
         }
       },
