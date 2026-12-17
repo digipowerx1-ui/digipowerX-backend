@@ -64,6 +64,9 @@ MAILCHIMP_LIST_ID=your_actual_list_id_here
 MAILCHIMP_FROM_NAME=DigiPowerX  # Sender name
 MAILCHIMP_REPLY_TO=noreply@digipowerx.com  # Reply-to email
 FRONTEND_URL=https://digipowerx.com  # Your website URL
+
+# Local Press Release testing override (development only; sends real emails to PRESS_RELEASES)
+PRESS_RELEASE_MAILCHIMP_LOCAL_TEST=false
 ```
 
 ### 5. Restart Your Strapi Application

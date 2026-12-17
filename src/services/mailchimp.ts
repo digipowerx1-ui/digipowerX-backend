@@ -2,9 +2,15 @@ import mailchimp from '@mailchimp/mailchimp_marketing';
 
 /**
  * Explicit safeguard flag controlling automatic Mailchimp campaign distribution
- * for Press Releases. Set to `true` to re-enable Press Release email campaigns.
+ * for Press Releases. Set to `true` to enable Press Release email campaigns.
  */
-export const PRESS_RELEASE_EMAIL_ENABLED = false;
+export const PRESS_RELEASE_EMAIL_ENABLED = true;
+
+export interface CampaignSendResult {
+  sent: boolean;
+  campaignId?: string;
+  reason?: string;
+}
 
 // Configuration interface for Mailchimp
 interface MailchimpConfig {
@@ -21,29 +27,40 @@ class MailchimpService {
   private isConfigured = false;
 
   configure(config: MailchimpConfig) {
-    if (!config.apiKey || !config.serverPrefix) {
+    const apiKey = config.apiKey?.trim();
+    const serverPrefix = config.serverPrefix?.trim();
+    if (!apiKey || !serverPrefix) {
+      this.isConfigured = false;
       console.warn('Mailchimp API credentials not configured');
       return;
     }
 
     mailchimp.setConfig({
-      apiKey: config.apiKey,
-      server: config.serverPrefix,
+      apiKey,
+      server: serverPrefix,
     });
 
     this.isConfigured = true;
     console.log('✅ Mailchimp service configured successfully');
   }
 
+  private isPressReleaseLocalTestEnabled(): boolean {
+    return (
+      String(process.env.PRESS_RELEASE_MAILCHIMP_LOCAL_TEST || '')
+        .trim()
+        .toLowerCase() === 'true'
+    );
+  }
+
   async sendCampaign(
     contentType: 'sec-filing' | 'press-release' | 'stock-price',
     content: any
-  ) {
+  ): Promise<CampaignSendResult> {
     if (contentType === 'press-release' && !PRESS_RELEASE_EMAIL_ENABLED) {
       console.info(
         'ℹ️ Automatic Press Release email distribution is temporarily disabled (PRESS_RELEASE_EMAIL_ENABLED = false). Skipping Mailchimp campaign.'
       );
-      return;
+      return { sent: false, reason: 'disabled' };
     }
 
     if (contentType === 'stock-price') {
@@ -57,38 +74,64 @@ class MailchimpService {
 
       if (!content?.date) {
         console.error('❌ Stock-price content has no date — email subject would be dateless. Aborting campaign.');
-        return;
+        return { sent: false, reason: 'missing_date' };
       }
     }
 
     if (!this.isConfigured) {
-      console.warn(`⚠️ Mailchimp service not configured. Skipping campaign send for ${contentType}.`);
-      return;
+      if (contentType === 'press-release') {
+        console.error('❌ Mailchimp service is not configured. Cannot send Press Release campaign (reason: not_configured).');
+      } else {
+        console.warn(`⚠️ Mailchimp service not configured. Skipping campaign send for ${contentType}.`);
+      }
+      return { sent: false, reason: 'not_configured' };
     }
 
-    // Protect production audience during local diagnostic testing
+    // Protect production audience during local / non-production testing unless explicitly enabled for Press Releases in development
     if (process.env.NODE_ENV !== 'production') {
-      console.log('📧 Mailchimp workflow would be triggered');
-      console.log(`📧 Campaign type: ${contentType}`);
-      console.log('📧 Local test: actual send prevented');
-      return;
+      const allowLocalPressReleaseTest =
+        contentType === 'press-release' &&
+        process.env.NODE_ENV === 'development' &&
+        this.isPressReleaseLocalTestEnabled();
+
+      if (!allowLocalPressReleaseTest) {
+        if (contentType === 'press-release') {
+          console.info(
+            `ℹ️ Press Release Mailchimp campaign evaluated only — NOT SENT (local sending disabled; NODE_ENV=${process.env.NODE_ENV || 'unset'}, PRESS_RELEASE_MAILCHIMP_LOCAL_TEST=${process.env.PRESS_RELEASE_MAILCHIMP_LOCAL_TEST ?? 'unset'}). Set NODE_ENV=development and PRESS_RELEASE_MAILCHIMP_LOCAL_TEST=true to allow real local sending.`
+          );
+        } else {
+          console.log('📧 Mailchimp workflow would be triggered');
+          console.log(`📧 Campaign type: ${contentType}`);
+          console.log('📧 Local test: actual send prevented');
+        }
+        return { sent: false, reason: 'non_production' };
+      }
+
+      console.warn(
+        `⚠️ Local Press Release Mailchimp testing explicitly enabled (PRESS_RELEASE_MAILCHIMP_LOCAL_TEST=true, NODE_ENV=${process.env.NODE_ENV}). Proceeding with real campaign creation and sending to PRESS_RELEASES.`
+      );
     }
 
     try {
       console.log(`📧 Preparing Mailchimp campaign for ${contentType}...`);
-      const listId = process.env.MAILCHIMP_LIST_ID;
+      const listId = process.env.MAILCHIMP_LIST_ID?.trim();
       console.log(`📧 Mailchimp audience/list configured: ${listId ? 'YES' : 'NO'}`);
       if (!listId) {
-        console.error('❌ MAILCHIMP_LIST_ID not configured. Skipping campaign.');
-        return;
+        console.error('❌ MAILCHIMP_LIST_ID not configured. Cannot send campaign (reason: missing_list_id).');
+        return { sent: false, reason: 'missing_list_id' };
       }
 
       console.log(`📧 Creating Mailchimp campaign for ${contentType}...`);
-      const campaign = await this.createCampaign(contentType, content, listId);
+      const campaignResult = await this.createCampaign(contentType, content, listId);
 
+      if (campaignResult && 'aborted' in campaignResult && campaignResult.aborted) {
+        return { sent: false, reason: campaignResult.reason };
+      }
+
+      const campaign = campaignResult as any;
       if (!campaign || !campaign.id) {
         console.error('❌ Mailchimp campaign creation failed: No campaign ID returned');
-        return;
+        return { sent: false, reason: 'no_campaign_id' };
       }
 
       console.log(`✅ Mailchimp campaign created: ${campaign.id}`);
@@ -98,6 +141,7 @@ class MailchimpService {
       try {
         await mailchimp.campaigns.send(campaign.id);
         console.log(`✅ Mailchimp campaign sent/scheduled successfully: ${campaign.id}`);
+        return { sent: true, campaignId: campaign.id };
       } catch (sendError: any) {
         console.error(`❌ Mailchimp send/schedule failed: ${sendError?.message || sendError}`);
         if (sendError.response?.body?.detail) {
@@ -111,6 +155,83 @@ class MailchimpService {
     }
   }
 
+  private async resolveSegmentId(
+    listId: string,
+    segmentName: string,
+    requireSegment: boolean
+  ): Promise<{ found: boolean; segmentId?: number; reason?: string }> {
+    const pageSize = 100;
+    let offset = 0;
+
+    try {
+      while (true) {
+        const params: { count: number; offset?: number } =
+          offset === 0 ? { count: pageSize } : { count: pageSize, offset };
+        const segmentsResponse: any = await mailchimp.lists.listSegments(listId, params);
+        const segments: any[] = Array.isArray(segmentsResponse?.segments)
+          ? segmentsResponse.segments
+          : [];
+
+        const segment = segments.find((s: any) => s?.name === segmentName);
+        if (segment) {
+          const validId =
+            typeof segment.id === 'number'
+              ? Number.isInteger(segment.id) && segment.id > 0
+              : typeof segment.id === 'string' && segment.id.trim().length > 0;
+          if (!validId) {
+            if (requireSegment) {
+              console.error(
+                `❌ Mailchimp segment '${segmentName}' resolved without a valid ID. Aborting campaign — will NOT fall back to entire audience.`
+              );
+              return { found: false, reason: 'invalid_segment_id' };
+            }
+            console.warn(
+              `⚠️ Segment '${segmentName}' has no valid ID in Mailchimp list. Campaign will be sent to ALL subscribers!`
+            );
+            return { found: false, reason: 'invalid_segment_id' };
+          }
+
+          console.log(`✅ Found segment ${segmentName} with ID: ${segment.id}`);
+          return { found: true, segmentId: segment.id };
+        }
+
+        const totalItems = segmentsResponse?.total_items;
+        const fetchedSoFar = offset + segments.length;
+        if (
+          typeof totalItems === 'number' &&
+          segments.length > 0 &&
+          fetchedSoFar < totalItems
+        ) {
+          offset = fetchedSoFar;
+          continue;
+        }
+        break;
+      }
+
+      if (requireSegment) {
+        console.error(
+          `❌ Mailchimp segment '${segmentName}' not found in list ${listId}. Aborting Press Release campaign — will NOT fall back to entire audience.`
+        );
+        return { found: false, reason: 'segment_not_found' };
+      }
+
+      console.warn(
+        `⚠️ Segment '${segmentName}' not found in Mailchimp list. Campaign will be sent to ALL subscribers!`
+      );
+      return { found: false, reason: 'segment_not_found' };
+    } catch (error) {
+      if (requireSegment) {
+        console.error(
+          `❌ Error fetching Mailchimp segments while resolving '${segmentName}'. Aborting Press Release campaign — will NOT fall back to entire audience:`,
+          error
+        );
+        return { found: false, reason: 'segment_resolution_error' };
+      }
+
+      console.error('❌ Error fetching Mailchimp segments:', error);
+      return { found: false, reason: 'segment_resolution_error' };
+    }
+  }
 
   private async createCampaign(
     contentType: 'sec-filing' | 'press-release' | 'stock-price',
@@ -139,27 +260,34 @@ class MailchimpService {
       if (contentType === 'sec-filing') segmentName = 'SEC_FILINGS';
       if (contentType === 'stock-price') segmentName = 'STOCK_PRICES';
 
+      const requireSegment = contentType === 'press-release';
       let savedSegmentId: number | undefined;
 
       if (segmentName) {
-        try {
-          // Fetch up to 100 segments to ensure we find it
-          const segmentsResponse = await mailchimp.lists.listSegments(listId, { count: 100 });
-          const segment = segmentsResponse.segments.find((s: any) => s.name === segmentName);
-          if (segment) {
-            savedSegmentId = segment.id;
-            console.log(`✅ Found segment ${segmentName} with ID: ${savedSegmentId}`);
-          } else {
-            console.warn(`⚠️ Segment '${segmentName}' not found in Mailchimp list. Campaign will be sent to ALL subscribers!`);
+        const segmentResult = await this.resolveSegmentId(
+          listId,
+          segmentName,
+          requireSegment
+        );
+        if (!segmentResult.found) {
+          if (requireSegment) {
+            return { aborted: true, reason: segmentResult.reason || 'segment_not_found' };
           }
-        } catch (error) {
-          console.error('❌ Error fetching Mailchimp segments:', error);
+        } else {
+          savedSegmentId = segmentResult.segmentId;
         }
       }
 
       const recipients: any = { list_id: listId };
       if (savedSegmentId) {
         recipients.segment_opts = { saved_segment_id: savedSegmentId };
+      }
+
+      if (contentType === 'press-release' && !recipients.segment_opts?.saved_segment_id) {
+        console.error(
+          "❌ Refusing to create Press Release campaign without verified 'PRESS_RELEASES' segment."
+        );
+        return { aborted: true, reason: 'segment_not_found' };
       }
 
       // Create campaign - send to targeted segment members

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'async_hooks';
 import type { Core } from '@strapi/strapi';
 import { mailchimpService, PRESS_RELEASE_EMAIL_ENABLED } from './services/mailchimp';
 import { careerNotificationService } from './services/careerNotification';
@@ -68,64 +69,325 @@ export default {
       },
     });
 
+    // Track Press Release publish/send state per Strapi instance to prevent duplicate campaigns
+    const pressReleasePublishContext = new AsyncLocalStorage<{
+      documentId?: string;
+      isRepublish: boolean;
+    }>();
+    const inFlightPressReleaseDocumentIds = new Set<string>();
+    const sentPressReleaseDocumentIds = new Set<string>();
+    const knownPublishedPressReleaseDocumentIds = new Set<string>();
+
+    const getPressReleaseDocKey = (entry: any): string | null => {
+      if (entry?.documentId) return String(entry.documentId);
+      if (entry?.id != null) return String(entry.id);
+      return null;
+    };
+
+    const getPressReleaseCampaignStore = () => {
+      if (typeof strapi.store !== 'function') {
+        return null;
+      }
+      return strapi.store({ type: 'core', name: 'press-release-mailchimp' });
+    };
+
+    const getPersistedCampaignRecord = async (docKey: string) => {
+      const store = getPressReleaseCampaignStore();
+      if (!store) return null;
+      try {
+        return await store.get({ key: `sent_${docKey}` });
+      } catch (error) {
+        console.warn(
+          `⚠️ Unable to read persisted Press Release campaign state for ${docKey}:`,
+          error
+        );
+        return null;
+      }
+    };
+
+    const persistCampaignSentRecord = async (
+      docKey: string,
+      campaignId?: string
+    ) => {
+      const store = getPressReleaseCampaignStore();
+      if (!store) return;
+      try {
+        await store.set({
+          key: `sent_${docKey}`,
+          value: {
+            documentId: docKey,
+            campaignId: campaignId || null,
+            sentAt: new Date().toISOString(),
+          },
+        });
+      } catch (error) {
+        console.error(
+          `❌ Failed to persist sent Press Release campaign state for ${docKey}:`,
+          error
+        );
+      }
+    };
+
+    const fetchCompletePressRelease = async (entry: any) => {
+      if (typeof strapi.documents === 'function' && entry?.documentId) {
+        const publishedDoc = await strapi
+          .documents('api::press-release.press-release')
+          .findOne({
+            documentId: entry.documentId,
+            status: 'published',
+            populate: ['pdf_file'],
+          });
+        if (publishedDoc) {
+          return publishedDoc;
+        }
+      }
+
+      if (typeof strapi.entityService?.findOne === 'function' && entry?.id != null) {
+        const entity = await strapi.entityService.findOne(
+          'api::press-release.press-release',
+          entry.id,
+          { populate: ['pdf_file'] }
+        );
+        if (entity) {
+          return entity;
+        }
+      }
+
+      return entry;
+    };
+
+    const dispatchPressReleaseCampaign = async (
+      result: any,
+      source: 'afterCreate' | 'afterUpdate'
+    ) => {
+      if (!PRESS_RELEASE_EMAIL_ENABLED) {
+        const isUpdatePublish =
+          source === 'afterUpdate' ||
+          (Boolean(result.firstPublishedAt) &&
+            Math.abs(
+              new Date(result.publishedAt).getTime() -
+                new Date(result.firstPublishedAt).getTime()
+            ) > 2000);
+        logPressReleaseEmailDisabled(
+          result.title,
+          isUpdatePublish ? 'Updated' : 'Published'
+        );
+        return;
+      }
+
+      const docKey = getPressReleaseDocKey(result);
+      const publishContext = pressReleasePublishContext.getStore();
+
+      if (
+        publishContext?.isRepublish &&
+        (!publishContext.documentId || publishContext.documentId === result.documentId)
+      ) {
+        console.info(
+          `🛡️ Duplicate Press Release campaign prevented (republish of already-published document): ${docKey || result.title || 'unknown'}. Campaign NOT sent.`
+        );
+        return;
+      }
+
+      if (docKey) {
+        if (
+          knownPublishedPressReleaseDocumentIds.has(docKey) ||
+          sentPressReleaseDocumentIds.has(docKey)
+        ) {
+          console.info(
+            `🛡️ Duplicate Press Release campaign prevented (already published/sent): ${docKey}. Campaign NOT sent.`
+          );
+          return;
+        }
+
+        if (inFlightPressReleaseDocumentIds.has(docKey)) {
+          console.info(
+            `🛡️ Duplicate Press Release campaign prevented (send already in flight): ${docKey}. Campaign NOT sent.`
+          );
+          return;
+        }
+
+        inFlightPressReleaseDocumentIds.add(docKey);
+      }
+
+      try {
+        if (docKey) {
+          const persistedRecord: any = await getPersistedCampaignRecord(docKey);
+          if (persistedRecord) {
+            sentPressReleaseDocumentIds.add(docKey);
+            knownPublishedPressReleaseDocumentIds.add(docKey);
+            console.info(
+              `🛡️ Duplicate Press Release campaign prevented (persisted send record exists: campaignId=${persistedRecord.campaignId || 'unknown'}, sentAt=${persistedRecord.sentAt || 'unknown'}) for ${docKey}. Campaign NOT sent.`
+            );
+            return;
+          }
+        }
+
+        const completeEntry: any = await fetchCompletePressRelease(result);
+        console.log(
+          `📧 Press Release Mailchimp workflow triggered (${source}):`,
+          docKey || result.id
+        );
+        const sendResult = await mailchimpService.sendCampaign('press-release', completeEntry);
+
+        if (sendResult?.sent) {
+          if (docKey) {
+            sentPressReleaseDocumentIds.add(docKey);
+            knownPublishedPressReleaseDocumentIds.add(docKey);
+            await persistCampaignSentRecord(docKey, sendResult.campaignId);
+          }
+          console.log(
+            `✅ Press Release Mailchimp campaign ACTUALLY SENT (campaignId: ${sendResult.campaignId || 'unknown'}) for:`,
+            docKey || result.id
+          );
+        } else if (
+          sendResult?.reason === 'non_production' ||
+          sendResult?.reason === 'disabled'
+        ) {
+          console.info(
+            `ℹ️ Press Release ${docKey || result.id} evaluated only — Mailchimp campaign NOT SENT (reason: ${sendResult.reason}).`
+          );
+        } else {
+          console.error(
+            `❌ Press Release Mailchimp campaign failed / NOT SENT for ${docKey || result.id} (reason: ${sendResult?.reason || 'unknown'}).`
+          );
+        }
+      } catch (error: any) {
+        console.error(
+          `❌ Press Release Mailchimp campaign failed for ${docKey || result.id} (reason: ${error?.message || 'unexpected_error'}).`
+        );
+      } finally {
+        if (docKey) {
+          inFlightPressReleaseDocumentIds.delete(docKey);
+        }
+      }
+    };
+
+    if (typeof strapi.documents?.use === 'function') {
+      strapi.documents.use(async (context, next) => {
+        if (context.uid !== 'api::press-release.press-release') {
+          return next();
+        }
+
+        const params = context.params as Record<string, any> | undefined;
+        const documentId = params?.documentId as string | undefined;
+
+        if (context.action === 'unpublish') {
+          if (documentId) {
+            knownPublishedPressReleaseDocumentIds.add(documentId);
+          }
+          return next();
+        }
+
+        const isPublishAction =
+          context.action === 'publish' ||
+          (context.action === 'update' && params?.status === 'published');
+
+        if (!isPublishAction || !documentId) {
+          return next();
+        }
+
+        let isRepublish = knownPublishedPressReleaseDocumentIds.has(documentId);
+        if (!isRepublish && typeof strapi.db?.query === 'function') {
+          // Check before Strapi deletes the old published version inside publish()
+          const existingPublished = await strapi.db
+            .query('api::press-release.press-release')
+            .findOne({
+              select: ['id'],
+              where: {
+                documentId,
+                publishedAt: { $ne: null },
+              },
+            });
+          if (existingPublished) {
+            isRepublish = true;
+            knownPublishedPressReleaseDocumentIds.add(documentId);
+          }
+        }
+
+        return pressReleasePublishContext.run({ documentId, isRepublish }, () => next());
+      });
+    }
+
     // Register lifecycle hooks for press-release
     strapi.db.lifecycles.subscribe({
       models: ['api::press-release.press-release'],
       async afterCreate(event) {
         const { result } = event;
-        console.log('📰 New Press Release created:', result.documentId);
 
-        // Only handle email distribution if the document is published
-        if (result.publishedAt) {
-          if (!PRESS_RELEASE_EMAIL_ENABLED) {
-            const isUpdatePublish =
-              Boolean(result.firstPublishedAt) &&
-              Math.abs(
-                new Date(result.publishedAt).getTime() -
-                  new Date(result.firstPublishedAt).getTime()
-              ) > 2000;
-            logPressReleaseEmailDisabled(
-              result.title,
-              isUpdatePublish ? 'Updated' : 'Published'
-            );
-            return;
-          }
+        // Strapi v5 draftAndPublish creates a draft row first (publishedAt: null)
+        // and creates the published row (publishedAt: Date) on publish.
+        if (!result?.publishedAt) {
+          console.info(
+            '📝 Press Release draft created (skipping Mailchimp campaign):',
+            result?.documentId || result?.id
+          );
+          return;
+        }
 
-          try {
-            const completeEntry: any = await strapi.entityService.findOne(
-              'api::press-release.press-release',
-              result.id,
-              { populate: ['pdf_file'] }
-            );
-            await mailchimpService.sendCampaign('press-release', completeEntry);
-          } catch (error) {
-            console.error('Failed to send Mailchimp campaign for press release:', error);
-          }
+        console.log(
+          '📢 Press Release publication event detected (afterCreate):',
+          result.documentId || result.id
+        );
+        await dispatchPressReleaseCampaign(result, 'afterCreate');
+      },
+      async beforeUpdate(event) {
+        const where = event.params?.where;
+        if (!where || typeof strapi.db?.query !== 'function') {
+          return;
+        }
+
+        try {
+          const existing = await strapi.db
+            .query('api::press-release.press-release')
+            .findOne({
+              select: ['id', 'documentId', 'publishedAt'],
+              where,
+            });
+          event.state = {
+            ...event.state,
+            wasPublished: Boolean(existing?.publishedAt),
+          };
+        } catch (error) {
+          console.warn('⚠️ Could not inspect prior Press Release state in beforeUpdate:', error);
         }
       },
       async afterUpdate(event) {
         const { result } = event;
-        console.log('📰 Press Release updated:', result.documentId);
 
-        // Only handle email distribution when a published press release is updated or published
-        if (result.publishedAt) {
-          if (!PRESS_RELEASE_EMAIL_ENABLED) {
-            logPressReleaseEmailDisabled(result.title, 'Updated');
-            return;
-          }
+        // Only handle email distribution when transitioning a draft to published
+        if (!result?.publishedAt) {
+          console.info(
+            '📝 Press Release draft updated (skipping Mailchimp campaign):',
+            result?.documentId || result?.id
+          );
+          return;
+        }
 
-          if (event.params?.data?.publishedAt) {
-            try {
-              const completeEntry: any = await strapi.entityService.findOne(
-                'api::press-release.press-release',
-                result.id,
-                { populate: ['pdf_file'] }
-              );
-              await mailchimpService.sendCampaign('press-release', completeEntry);
-            } catch (error) {
-              console.error('Failed to send Mailchimp campaign for press release:', error);
-            }
-          }
+        console.log(
+          '📢 Press Release published entry update event detected (afterUpdate):',
+          result.documentId || result.id
+        );
+
+        if (!PRESS_RELEASE_EMAIL_ENABLED) {
+          logPressReleaseEmailDisabled(result.title, 'Updated');
+          return;
+        }
+
+        if (event.state?.wasPublished) {
+          console.info(
+            `🛡️ Duplicate Press Release campaign prevented (update to already-published entry): ${result.documentId || result.id}. Campaign NOT sent.`
+          );
+          return;
+        }
+
+        if (event.params?.data?.publishedAt) {
+          await dispatchPressReleaseCampaign(result, 'afterUpdate');
+        }
+      },
+      async afterDelete(event) {
+        const { result } = event;
+        if (result?.publishedAt && result?.documentId) {
+          knownPublishedPressReleaseDocumentIds.add(result.documentId);
         }
       },
     });

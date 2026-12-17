@@ -2,6 +2,7 @@
 
 ## Prerequisites
 ✅ Mailchimp credentials added to .env
+✅ For real local Press Release testing (`NODE_ENV=development`), intentionally set `PRESS_RELEASE_MAILCHIMP_LOCAL_TEST=true` in `.env` (keep `false` otherwise — setting `true` sends real emails to the `PRESS_RELEASES` segment)
 ✅ Strapi server restarted
 
 ## Test 1: Verify Configuration
