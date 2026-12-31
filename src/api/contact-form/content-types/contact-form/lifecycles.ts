@@ -39,6 +39,7 @@ import {
   type ContactFormNotificationService,
   type ContactFormSubmission,
 } from '../../services/contact-form-notification';
+import { contactAudienceService } from '../../services/contact-form-audience';
 
 const UID = 'api::contact-form.contact-form';
 const STORE_NAME = 'contact-form-notifications';
@@ -338,6 +339,35 @@ export default {
             reason: results.customer.reason,
           },
         });
+      }
+      // --- Dedicated marketing audience (separate concern, same trigger) ------
+      // The operational thank-you above has already been dispatched through
+      // Resend and does not depend on this step. Adding the contact to the
+      // "DigipowerX Contacts" audience is a MARKETING action: it runs only with
+      // explicit consent and only while MAILCHIMP_CONTACTS_AUTOMATION_ENABLED
+      // is true, and both of those are checked inside the service. Its own
+      // try/catch keeps an audience problem away from the saved entry and the
+      // emails. No second lifecycle hook is introduced.
+      try {
+        const audienceResult = await contactAudienceService.syncContact({
+          strapi,
+          submission: toSubmission(row),
+        });
+        contactFormLog(
+          'info',
+          `Marketing audience — ID: ${entryId ?? 'unknown'} — ${
+            audienceResult.contactUpserted
+              ? `contact upserted (status: ${audienceResult.memberStatus || 'unknown'})`
+              : `no audience operation (${audienceResult.reason})`
+          }`
+        );
+      } catch (audienceError: any) {
+        contactFormLog(
+          'error',
+          `Marketing audience step raised an unexpected exception — ID: ${
+            entryId ?? 'unknown'
+          } — Error: ${sanitizeLogText(audienceError?.message || audienceError)}`
+        );
       }
     } catch (error: any) {
       // The entry is already persisted; a notification problem must never bubble

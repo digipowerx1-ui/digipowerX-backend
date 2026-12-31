@@ -1,6 +1,10 @@
 import { AsyncLocalStorage } from 'async_hooks';
 import type { Core } from '@strapi/strapi';
 import { mailchimpService, PRESS_RELEASE_EMAIL_ENABLED } from './services/mailchimp';
+import {
+  emailAlertConfirmationService,
+  selectedCategoriesFromRecord,
+} from './api/email-alert/services/email-alert-confirmation';
 import { careerNotificationService } from './services/careerNotification';
 
 function logPressReleaseEmailDisabled(
@@ -480,6 +484,20 @@ export default {
         } catch (error) {
           console.error('Failed to sync subscriber to Mailchimp:', error);
         }
+
+        // ONE consolidated confirmation email covering the complete current
+        // preference set. Preference sync above may touch several Mailchimp
+        // tags, but confirmation dispatch is this single central operation.
+        // Duplicate protection lives in the service and is store-backed.
+        try {
+          await emailAlertConfirmationService.sendConfirmation({
+            strapi,
+            email: result.email,
+            selected: selectedCategoriesFromRecord(result),
+          });
+        } catch (error) {
+          console.error('Failed to send email alert confirmation:', error);
+        }
       },
       async afterUpdate(event) {
         const { result } = event;
@@ -496,6 +514,20 @@ export default {
           });
         } catch (error) {
           console.error('Failed to sync subscriber to Mailchimp:', error);
+        }
+
+        // ONE consolidated confirmation email covering the complete current
+        // preference set. Preference sync above may touch several Mailchimp
+        // tags, but confirmation dispatch is this single central operation.
+        // Duplicate protection lives in the service and is store-backed.
+        try {
+          await emailAlertConfirmationService.sendConfirmation({
+            strapi,
+            email: result.email,
+            selected: selectedCategoriesFromRecord(result),
+          });
+        } catch (error) {
+          console.error('Failed to send email alert confirmation:', error);
         }
       },
     });

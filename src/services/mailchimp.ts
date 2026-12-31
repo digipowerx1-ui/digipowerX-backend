@@ -940,7 +940,9 @@ class MailchimpService {
 
       const memberData = {
         email_address: subscriber.email,
-        status: 'subscribed' as const,
+        // `status_if_new` (not `status`) so an existing contact who has
+        // unsubscribed is never silently resubscribed by a preference sync.
+        status_if_new: 'subscribed' as const,
         merge_fields: {
           FNAME: subscriber.firstName || '',
           LNAME: subscriber.lastName || '',

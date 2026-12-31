@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Resend } from 'resend';
 
+import { createContactEmailClient } from './providers/mailchimp-transactional';
+
 export const ADMIN_NOTIFICATION_TEMPLATE_RELATIVE_PATH = path.join(
   'email-templates',
   'contact-form',
@@ -778,9 +780,17 @@ export class ContactFormNotificationService {
   private readonly createClient: ResendClientFactory;
   private readonly dispatchedKeys = new Set<string>();
 
+  /**
+   * The default transport is chosen by `CONTACT_EMAIL_PROVIDER`, which
+   * defaults to Resend. Mailchimp Transactional is only used when that
+   * variable explicitly selects it; there is no fall back in either
+   * direction. Tests inject their own factory.
+   */
   constructor(
     clientFactory: ResendClientFactory = (apiKey) =>
-      new Resend(apiKey) as unknown as ResendEmailClient
+      createContactEmailClient(apiKey, {
+        resendFactory: (key) => new Resend(key) as unknown as ResendEmailClient,
+      })
   ) {
     this.createClient = clientFactory;
   }
