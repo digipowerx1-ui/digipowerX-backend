@@ -1,5 +1,8 @@
 import mailchimp from '@mailchimp/mailchimp_marketing';
 
+import fs from 'fs';
+import path from 'path';
+
 /**
  * Explicit safeguard flag controlling automatic Mailchimp campaign distribution
  * for Press Releases. Set to `true` to enable Press Release email campaigns.
@@ -22,6 +25,118 @@ interface MailchimpConfig {
 // Subscriber interface placeholder (type any for now)
 // type Subscriber = any;
 
+
+/** Location of the approved Early Access email template, relative to the repo root. */
+const EARLY_ACCESS_TEMPLATE_RELATIVE_PATH = path.join(
+  'email-templates',
+  'early-access.html'
+);
+
+/** Placeholders use the same `{{key}}` convention as the Contact-Form templates. */
+const EARLY_ACCESS_PLACEHOLDER_REGEX = /\{\{([a-zA-Z0-9_]+)\}\}/g;
+
+let earlyAccessTemplateCache: string | null = null;
+
+function escapeTemplateValue(value: unknown): string {
+  if (value === null || value === undefined) {
+    return '';
+  }
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/**
+ * Resolves the Early Access template by walking up from this module, so it works
+ * both from `src/` under ts-node and from `dist/` after a production build,
+ * independently of process.cwd().
+ */
+function resolveEarlyAccessTemplatePath(explicitPath?: string): string {
+  if (explicitPath) {
+    const resolved = path.resolve(explicitPath);
+    if (!fs.existsSync(resolved)) {
+      throw new Error(`Early Access email template not found at: ${resolved}`);
+    }
+    return resolved;
+  }
+
+  let currentDir = __dirname;
+  for (let depth = 0; depth < 10; depth += 1) {
+    const candidate = path.join(currentDir, EARLY_ACCESS_TEMPLATE_RELATIVE_PATH);
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+    const parentDir = path.dirname(currentDir);
+    if (parentDir === currentDir) {
+      break;
+    }
+    currentDir = parentDir;
+  }
+
+  const cwdCandidate = path.resolve(
+    process.cwd(),
+    EARLY_ACCESS_TEMPLATE_RELATIVE_PATH
+  );
+  if (fs.existsSync(cwdCandidate)) {
+    return cwdCandidate;
+  }
+
+  throw new Error(
+    `Early Access email template not found. Expected ${EARLY_ACCESS_TEMPLATE_RELATIVE_PATH} near ${__dirname} or ${process.cwd()}.`
+  );
+}
+
+/**
+ * Reads the Early Access template from disk, caching it for the life of the
+ * process. Restart Strapi after editing the template file.
+ */
+export function loadEarlyAccessTemplate(explicitPath?: string): string {
+  if (explicitPath) {
+    return fs.readFileSync(resolveEarlyAccessTemplatePath(explicitPath), 'utf8');
+  }
+  if (earlyAccessTemplateCache === null) {
+    earlyAccessTemplateCache = fs.readFileSync(
+      resolveEarlyAccessTemplatePath(),
+      'utf8'
+    );
+  }
+  return earlyAccessTemplateCache;
+}
+
+/**
+ * Renders the Early Access template in a single placeholder pass.
+ *
+ * `{{email}}` is substituted server-side with the HTML-escaped recipient address.
+ * The compliance-footer placeholders are mapped to Mailchimp merge tags so the
+ * audience's own company details and the per-recipient unsubscribe URL are
+ * injected by Mailchimp at send time.
+ */
+export function renderEarlyAccessTemplate(
+  template: string,
+  email: string
+): string {
+  const tokens: Record<string, string> = {
+    email: escapeTemplateValue(email),
+    company_name: '*|LIST:COMPANY|*',
+    company_mailing_address: '*|LIST:ADDRESS|*',
+    unsubscribe_url: '*|UNSUB|*',
+  };
+
+  return template.replace(
+    EARLY_ACCESS_PLACEHOLDER_REGEX,
+    (match, key: string) => {
+      if (!Object.prototype.hasOwnProperty.call(tokens, key)) {
+        throw new Error(
+          `Unresolved Early Access template placeholder: ${match}`
+        );
+      }
+      return tokens[key];
+    }
+  );
+}
 
 class MailchimpService {
   private isConfigured = false;
@@ -500,37 +615,27 @@ class MailchimpService {
             <tr>
               <td style="padding: 0 10px;">
                 <a href="https://www.facebook.com/DigiPowerX/" target="_blank" style="text-decoration: none; display: inline-block;">
-                  <svg width="22" height="22" viewBox="0 0 24 24" fill="#F7C325" xmlns="http://www.w3.org/2000/svg">
-                    <path d="M22 12C22 6.477 17.522 2 12 2S2 6.477 2 12c0 4.991 3.657 9.128 8.438 9.879V14.89h-2.54V12h2.54V9.797c0-2.506 1.492-3.89 3.777-3.89 1.094 0 2.238.195 2.238.195v2.46h-1.26c-1.243 0-1.63.771-1.63 1.562V12h2.773l-.443 2.89h-2.33v6.989C18.343 21.129 22 16.99 22 12z" />
-                  </svg>
+                  <img src="https://res.cloudinary.com/dntahkr0a/image/upload/v1798698550/social-facebook_uzc2zl.png" width="22" height="22" alt="Facebook" style="display: block; width: 22px; height: 22px; border: 0;" />
                 </a>
               </td>
               <td style="padding: 0 10px;">
                 <a href="https://www.instagram.com/digipowerx/" target="_blank" style="text-decoration: none; display: inline-block;">
-                  <svg width="22" height="22" viewBox="0 0 24 24" fill="#F7C325" xmlns="http://www.w3.org/2000/svg">
-                    <path d="M12 2.163c3.204 0 3.584.012 4.85.07 3.252.148 4.771 1.691 4.919 4.919.058 1.265.069 1.645.069 4.849 0 3.205-.012 3.584-.069 4.849-.149 3.225-1.664 4.771-4.919 4.919-1.266.058-1.644.07-4.85.07-3.204 0-3.584-.012-4.849-.07-3.26-.149-4.771-1.699-4.919-4.92-.058-1.265-.07-1.644-.07-4.849 0-3.204.013-3.583.07-4.849.149-3.227 1.664-4.771 4.919-4.919 1.266-.057 1.645-.069 4.849-.069zM12 0C8.741 0 8.333.014 7.053.072 2.695.272.273 2.69.073 7.051.014 8.333 0 8.741 0 12c0 3.259.014 3.668.072 4.948.2 4.358 2.618 6.78 6.98 6.98 1.281.058 1.689.072 4.948.072 3.259 0 3.668-.014 4.948-.072 4.354-.2 6.782-2.618 6.979-6.98.059-1.28.073-1.689.073-4.948 0-3.259-.014-3.667-.072-4.947-.196-4.354-2.617-6.78-6.979-6.98C15.668.014 15.259 0 12 0zm0 5.838a6.162 6.162 0 100 12.324 6.162 6.162 0 000-12.324zM12 16a4 4 0 110-8 4 4 0 010 8zm6.406-11.845a1.44 1.44 0 100 2.881 1.44 1.44 0 000-2.881z" />
-                  </svg>
+                  <img src="https://res.cloudinary.com/dntahkr0a/image/upload/v1798698551/social-instagram_lyafxg.png" width="22" height="22" alt="Instagram" style="display: block; width: 22px; height: 22px; border: 0;" />
                 </a>
               </td>
               <td style="padding: 0 10px;">
                 <a href="https://x.com/DigipowerX" target="_blank" style="text-decoration: none; display: inline-block;">
-                  <svg width="22" height="22" viewBox="0 0 24 24" fill="#F7C325" xmlns="http://www.w3.org/2000/svg">
-                    <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
-                  </svg>
+                  <img src="https://res.cloudinary.com/dntahkr0a/image/upload/v1798698551/social-x_plxkqo.png" width="22" height="22" alt="X" style="display: block; width: 22px; height: 22px; border: 0;" />
                 </a>
               </td>
               <td style="padding: 0 10px;">
                 <a href="https://www.linkedin.com/company/digi-power-x/" target="_blank" style="text-decoration: none; display: inline-block;">
-                  <svg width="22" height="22" viewBox="0 0 24 24" fill="#F7C325" xmlns="http://www.w3.org/2000/svg">
-                    <path d="M19 0h-14c-2.761 0-5 2.239-5 5v14c0 2.761 2.239 5 5 5h14c2.762 0 5-2.239 5-5v-14c0-2.761-2.238-5-5-5zm-11 19h-3v-11h3v11zm-1.5-12.268c-.966 0-1.75-.779-1.75-1.75s.784-1.75 1.75-1.75 1.75.779 1.75 1.75-.784 1.75-1.75 1.75zm13.5 12.268h-3v-5.604c0-3.368-4-3.113-4 0v5.604h-3v-11h3v1.765c1.396-2.586 7-2.777 7 2.476v6.759z" />
-                  </svg>
+                  <img src="https://res.cloudinary.com/dntahkr0a/image/upload/v1798698551/social-linkedin_rgvuhl.png" width="22" height="22" alt="LinkedIn" style="display: block; width: 22px; height: 22px; border: 0;" />
                 </a>
               </td>
               <td style="padding: 0 10px;">
-                <a href="https://www.youtube.com/@DigipowerX" target="_blank" style="text-decoration: none; display: inline-block;">
-                  <svg width="22" height="22" viewBox="0 0 24 24" fill="#F7C325" xmlns="http://www.w3.org/2000/svg">
-                    <path d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z" />
-                  </svg>
+                <a href="https://www.youtube.com/@DigiPowerX" target="_blank" title="YouTube" style="text-decoration: none; display: inline-block;">
+                  <img src="https://res.cloudinary.com/dntahkr0a/image/upload/v1798698551/social-youtube_vrvzfb.png" width="22" height="22" alt="YouTube" style="display: block; width: 22px; height: 22px; border: 0;" />
                 </a>
               </td>
             </tr>
@@ -888,16 +993,16 @@ class MailchimpService {
    * Subscribe a user to the early access list (with EARLY_ACCESS tag) and
    * immediately send them an early-access welcome email via a one-off campaign.
    */
-  async sendEarlyAccessEmail(email) {
+  async sendEarlyAccessEmail(email): Promise<boolean> {
     if (!this.isConfigured) {
       console.warn('⚠️  Mailchimp service not configured. Skipping early access email.');
-      return;
+      return false;
     }
 
     const listId = process.env.MAILCHIMP_LIST_ID;
     if (!listId) {
       console.error('❌ MAILCHIMP_LIST_ID not configured');
-      return;
+      return false;
     }
 
     const normalizedEmail = email.trim().toLowerCase();
@@ -959,72 +1064,22 @@ class MailchimpService {
       await mailchimp.campaigns.send(campaign.id);
 
       console.log(`✅ Early access email sent to ${normalizedEmail} (campaign ${campaign.id})`);
+      return true;
     } catch (error: any) {
       console.error('❌ Error sending early access campaign:', error?.response?.body || error);
       throw error;
     }
   }
 
+  /**
+   * Builds the Early Access welcome email from the approved HTML template at
+   * `email-templates/early-access.html`.
+   *
+   * This replaced an inline template literal that previously held the HTML.
+   * See `renderEarlyAccessTemplate` for placeholder substitution.
+   */
   private generateEarlyAccessEmailContent(email: string): string {
-    const baseUrl = process.env.FRONTEND_URL || 'https://digipowerx.com';
-    return `
-      <!DOCTYPE html>
-      <html lang="en">
-      <head>
-        <meta charset="utf-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <title>Welcome to DigiPowerX Early Access</title>
-      </head>
-      <body style="margin:0;padding:0;background-color:#f1f5f9;font-family:Arial,sans-serif;">
-        <table role="presentation" cellspacing="0" cellpadding="0" border="0" width="100%" style="background-color:#f1f5f9;">
-          <tr>
-            <td style="padding:40px 0;">
-              <table role="presentation" cellspacing="0" cellpadding="0" border="0" width="600" style="margin:0 auto;background-color:#ffffff;border-radius:12px;overflow:hidden;box-shadow:0 4px 6px rgba(0,0,0,0.1);">
-                <tr>
-                  <td style="background:linear-gradient(135deg,#334152 0%,#01d3ff 100%);padding:40px 30px;text-align:center;">
-                    <h1 style="color:#ffffff;font-size:30px;font-weight:700;margin:0 0 10px 0;">&#128640; You're In!</h1>
-                    <p style="color:#ffffff;font-size:16px;margin:0;opacity:0.95;">Welcome to DigiPowerX Early Access</p>
-                  </td>
-                </tr>
-                <tr>
-                  <td style="padding:40px 30px;color:#1e293b;">
-                    <p style="font-size:16px;line-height:1.6;margin:0 0 20px 0;">Hi there,</p>
-                    <p style="font-size:16px;line-height:1.6;margin:0 0 20px 0;">
-                      Thanks for signing up for early access to <strong>DigiPowerX</strong>! We've added
-                      <strong>${email}</strong> to our early access list.
-                    </p>
-                    <p style="font-size:16px;line-height:1.6;margin:0 0 20px 0;">
-                      You'll be among the first to hear about new features, product launches, and exclusive
-                      updates. Stay tuned — exciting things are on the way.
-                    </p>
-                    <table role="presentation" cellspacing="0" cellpadding="0" border="0" width="100%">
-                      <tr>
-                        <td style="padding:20px 0;text-align:center;">
-                          <a href="${baseUrl}" style="display:inline-block;background-color:#01d3ff;color:#334152;font-size:14px;font-weight:600;text-decoration:none;padding:12px 30px;border-radius:6px;">Visit DigiPowerX &rarr;</a>
-                        </td>
-                      </tr>
-                    </table>
-                    <p style="font-size:14px;line-height:1.6;color:#64748b;margin:20px 0 0 0;">
-                      &mdash; The DigiPowerX Team
-                    </p>
-                  </td>
-                </tr>
-                <tr>
-                  <td style="background-color:#f8fafc;padding:24px 30px;text-align:center;border-top:1px solid #e2e8f0;">
-                    <p style="color:#94a3b8;font-size:12px;margin:0 0 8px 0;">You're receiving this email because you signed up for DigiPowerX early access.</p>
-                    <p style="color:#94a3b8;font-size:12px;margin:0;">
-                      <a href="${baseUrl}" style="color:#01d3ff;text-decoration:none;">DigiPowerX</a> |
-                      <a href="*|UNSUB|*" style="color:#01d3ff;text-decoration:none;">Unsubscribe</a>
-                    </p>
-                  </td>
-                </tr>
-              </table>
-            </td>
-          </tr>
-        </table>
-      </body>
-      </html>
-    `;
+    return renderEarlyAccessTemplate(loadEarlyAccessTemplate(), email);
   }
 }
 

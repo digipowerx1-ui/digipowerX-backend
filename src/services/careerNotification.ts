@@ -204,7 +204,36 @@ class CareerNotificationService {
                 <tr>
                   <td style="background-color: #f8fafc; padding: 30px; text-align: center; border-top: 1px solid #e2e8f0;">
                     <p style="color: #1e293b; font-size: 16px; font-weight: 600; margin: 0 0 10px 0;">DigiPowerX</p>
-                    <p style="color: #94a3b8; font-size: 12px; margin: 0;">This is an automated notification from the DigiPowerX careers system.</p>
+                    <p style="color: #94a3b8; font-size: 12px; margin: 0 0 16px 0;">This is an automated notification from the DigiPowerX careers system.</p>
+                    <table role="presentation" cellspacing="0" cellpadding="0" border="0" align="center" style="margin: 0 auto; background-color: #0D0D0D; border-radius: 6px;">
+                      <tr>
+                        <td style="padding: 8px 10px;">
+                          <a href="https://www.youtube.com/@DigiPowerX" target="_blank" title="YouTube" style="text-decoration: none; display: inline-block; color: #A3A3A3; font-size: 11px;">
+                            <img src="https://res.cloudinary.com/dntahkr0a/image/upload/v1798698551/social-youtube_vrvzfb.png" width="16" height="16" alt="YouTube" style="display: block; width: 16px; height: 16px; border: 0;" />
+                          </a>
+                        </td>
+                        <td style="padding: 8px 10px;">
+                          <a href="https://www.instagram.com/digipowerx/" target="_blank" title="Instagram" style="text-decoration: none; display: inline-block; color: #A3A3A3; font-size: 11px;">
+                            <img src="https://res.cloudinary.com/dntahkr0a/image/upload/v1798698551/social-instagram_lyafxg.png" width="16" height="16" alt="Instagram" style="display: block; width: 16px; height: 16px; border: 0;" />
+                          </a>
+                        </td>
+                        <td style="padding: 8px 10px;">
+                          <a href="https://www.facebook.com/DigiPowerX/" target="_blank" title="Facebook" style="text-decoration: none; display: inline-block; color: #A3A3A3; font-size: 11px;">
+                            <img src="https://res.cloudinary.com/dntahkr0a/image/upload/v1798698550/social-facebook_uzc2zl.png" width="16" height="16" alt="Facebook" style="display: block; width: 16px; height: 16px; border: 0;" />
+                          </a>
+                        </td>
+                        <td style="padding: 8px 10px;">
+                          <a href="https://www.linkedin.com/company/digi-power-x/" target="_blank" title="LinkedIn" style="text-decoration: none; display: inline-block; color: #A3A3A3; font-size: 11px;">
+                            <img src="https://res.cloudinary.com/dntahkr0a/image/upload/v1798698551/social-linkedin_rgvuhl.png" width="16" height="16" alt="LinkedIn" style="display: block; width: 16px; height: 16px; border: 0;" />
+                          </a>
+                        </td>
+                        <td style="padding: 8px 10px;">
+                          <a href="https://x.com/DigipowerX" target="_blank" title="X" style="text-decoration: none; display: inline-block; color: #A3A3A3; font-size: 11px;">
+                            <img src="https://res.cloudinary.com/dntahkr0a/image/upload/v1798698551/social-x_plxkqo.png" width="16" height="16" alt="X" style="display: block; width: 16px; height: 16px; border: 0;" />
+                          </a>
+                        </td>
+                      </tr>
+                    </table>
                   </td>
                 </tr>
 
